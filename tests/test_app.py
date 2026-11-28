@@ -9,64 +9,84 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP_DIR)
 import xrd_core as xc  # noqa: E402
 
+APP = os.path.join(APP_DIR, "app.py")
 EXAMPLE = open(os.path.join(APP_DIR, "examples", "example_pattern.xy"), encoding="utf-8").read()
 
 
-def run_with(text, x_kind=None, wavelength=None):
-    at = AppTest.from_file(os.path.join(APP_DIR, "app.py"), default_timeout=120)
-    at.run()
-    at.text_area[0].set_value(text)
-    at.run()
+def new_app(source):
+    at = AppTest.from_file(APP, default_timeout=180)
+    at.session_state["source"] = source
+    return at.run()
+
+
+def paste(text, x_kind=None, wavelength=None):
+    at = new_app("Paste")
+    at.text_area[0].set_value(text).run()
     if x_kind:
-        at.radio[0].set_value(x_kind)
-        at.run()
+        [r for r in at.radio if r.label == "First column"][0].set_value(x_kind).run()
     if wavelength:
-        at.selectbox(key=None) if False else None
-        [s for s in at.selectbox if s.label == "X-ray wavelength"][0].set_value(wavelength)
-        at.run()
+        [s for s in at.selectbox if s.label == "X-ray tube (wavelength)"][0].set_value(wavelength).run()
     assert not at.exception, at.exception
     return at
 
 
-def top_names(at):
-    return [m.value for m in at.metric if m.label == "Top candidate"]
+def top(at):
+    t = at.session_state["_top"] if "_top" in at.session_state else {}
+    return {k: v[:2] for k, v in t.items()}
 
 
-def errors(at):
-    return [e.value for e in at.error]
+def notes(at, label):
+    return [m.value for m in at.markdown if label in m.value]
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    # 1. default page: library example (Calcite, own sample hidden)
-    at = AppTest.from_file(os.path.join(APP_DIR, "app.py"), default_timeout=120).run()
+    # 1. default page: a real RRUFF calcite scan with its own sample hidden
+    at = AppTest.from_file(APP, default_timeout=180).run()
     assert not at.exception, at.exception
-    print("default example ->", top_names(at))
+    print("default RRUFF scan ->", top(at))
+    assert top(at)["exp"][0] == "Calcite"
 
-    # 2. simulated calcite scan pasted as text (Cu)
-    at = run_with(EXAMPLE)
-    print("pasted simulated calcite (Cu) ->", top_names(at), errors(at))
-    assert top_names(at) and top_names(at)[0] == "Calcite"
+    # 2. simulated examples (pure calcite; calcite + quartz mixture)
+    at = new_app("Simulated")
+    assert not at.exception, at.exception
+    print("simulated calcite ->", top(at))
+    assert top(at)["exp"][0] == "Calcite"
+    at.radio[0].set_value("Calcite + quartz mixture").run()
+    assert not at.exception, at.exception
+    pair = [m.value for m in at.markdown if "best fit using" in m.value]
+    print("simulated mixture ->", top(at), "| two-mineral check mentions quartz:", any("Quartz" in p for p in pair))
+    assert any("Quartz" in p and "Calcite" in p for p in pair)
 
-    # 3. same pattern expressed as d-spacings
+    # 3. pasted text, d-spacings, Mo radiation
+    at = paste(EXAMPLE)
+    print("pasted (Cu 2θ) ->", top(at))
+    assert top(at)["exp"][0] == "Calcite"
     lines = [l.split() for l in EXAMPLE.splitlines() if l and not l.startswith("#")]
-    tt = np.array([float(a) for a, _ in lines]); I = [b for _, b in lines]
+    tt = np.array([float(a) for a, _ in lines]); inten = [b for _, b in lines]
     d = xc.CU_KA / (2 * np.sin(np.radians(tt / 2)))
-    at = run_with("\n".join(f"{a:.5f}, {b}" for a, b in zip(d, I)), x_kind="d-spacing (Å)")
-    print("as d-spacing ->", top_names(at), errors(at))
-    assert top_names(at)[0] == "Calcite"
-
-    # 4. same pattern as if measured with Mo radiation
+    at = paste("\n".join(f"{a:.5f}, {b}" for a, b in zip(d, inten)), x_kind="d-spacing (Å)")
+    print("pasted d-spacings ->", top(at))
+    assert top(at)["exp"][0] == "Calcite"
     mo = 2 * np.degrees(np.arcsin(xc.MO_KA / (2 * d)))
-    at = run_with("\n".join(f"{a:.4f} {b}" for a, b in zip(mo, I)), wavelength="Mo Kα (0.7107 Å)")
-    print("as Mo 2θ with Mo selected ->", top_names(at), errors(at))
-    assert top_names(at)[0] == "Calcite"
+    at = paste("\n".join(f"{a:.4f} {b}" for a, b in zip(mo, inten)), wavelength="Mo Kα (0.7107 Å)")
+    print("pasted Mo 2θ ->", top(at))
+    assert top(at)["exp"][0] == "Calcite"
 
-    # 5. bad input gives a friendly error, no exception
+    # 4. short-range / coarse data produce cautions, not failures
+    sel = (tt >= 25) & (tt <= 45)
+    at = paste("\n".join(f"{a:.2f} {b}" for a, b in zip(tt[sel][::4], np.array(inten)[sel][::4])))
+    cautions = notes(at, "Caution")
+    print("short, coarse range ->", len(cautions), "caution(s)")
+    assert cautions
+
+    # 5. unusable input gives a clear message and no results
     for bad in ("hello world", "1,2\n3,4\n", "<script>alert(1)</script>\n" * 60):
-        at = run_with(bad)
-        print("bad input ->", errors(at))
-        assert errors(at) and not top_names(at)
+        at = paste(bad)
+        msg = notes(at, "Cannot compare")
+        print("bad input ->", bool(msg), "| results shown:", "_top" in at.session_state)
+        assert msg and "_top" not in at.session_state
+        assert not any("<script>" in m.value for m in at.markdown)
     print("all app checks passed")
 
 

@@ -37,8 +37,8 @@ git push -u origin main
 - **Code changes:** commit and push. Community Cloud redeploys automatically.
 - **New reference library:** re-run `build_reference.py`, or copy the Kaggle notebook's `xrd_reference.npz`,
   `xrd_reference_meta.csv`, `evaluation_per_query.csv` and `xrd_config.json` into `data/`, then commit and push.
-  The app refuses a library built with different preprocessing; the `noise_floor_sigmas` value in
-  `xrd_config.json` must match `xrd_core.py`.
+  The app refuses a library built with different preprocessing; the `noise_floor_sigmas` and `baseline_method`
+  values in `xrd_config.json` must match `xrd_core.py`.
 
 ## Before making it public
 

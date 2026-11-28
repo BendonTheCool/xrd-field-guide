@@ -5,9 +5,36 @@ enableXsrfProtection = true
 enableCORS = true
 
 [client]
-# Don't show Python tracebacks to visitors.
-showErrorDetails = false
+# Visitors see only a generic message; exception types, messages and tracebacks go to the server log.
+# (The old boolean `false` is deprecated and means "show the stack trace".)
+showErrorDetails = "none"
 toolbarMode = "minimal"
 
 [browser]
 gatherUsageStats = false
+
+# Field-guide theme: warm paper, charcoal ink, one malachite accent. Fonts are the ones bundled with
+# Streamlit (Source Serif / Source Sans / Source Code), so no external font requests are made.
+[theme]
+base = "light"
+primaryColor = "#1F6B52"
+backgroundColor = "#F3EEE4"
+secondaryBackgroundColor = "#E8E1D3"
+textColor = "#23211E"
+linkColor = "#1F6B52"
+codeBackgroundColor = "#E8E1D3"
+borderColor = "#CDC3B1"
+dataframeBorderColor = "#CDC3B1"
+showWidgetBorder = true
+font = "sans-serif"
+headingFont = "serif"
+codeFont = "monospace"
+baseFontSize = 16
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+headingFontSizes = ["2.6rem", "1.55rem", "1.2rem", "1.05rem", "1rem", "1rem"]
+baseRadius = "small"
+buttonRadius = "small"
+chartCategoricalColors = ["#1F6B52", "#4A4640", "#9C7A3C", "#7A8C8E"]
+
+[theme.sidebar]
+backgroundColor = "#E8E1D3"

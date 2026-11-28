@@ -15,7 +15,7 @@ import zipfile
 
 import numpy as np
 import pandas as pd
-from scipy.ndimage import gaussian_filter1d, minimum_filter1d, uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d, uniform_filter1d
 
 CU_KA = 1.541838                      # weighted Cu Kα wavelength (Å) used by RRUFF / XPOW
 MO_KA = 0.71073
@@ -31,14 +31,15 @@ TT_MIN, TT_MAX, STEP = 5.0, 90.0, 0.05
 GRID = np.round(np.arange(TT_MIN, TT_MAX + STEP / 2, STEP), 4)
 BASELINE_WINDOW_DEG, SMOOTH_SIGMA_BINS, DIF_FWHM_DEG = 2.0, 1.0, 0.15
 NOISE_FLOOR_SIGMAS = 3.0              # subtract this many noise σ after baseline removal (tuned: 2–5 all similar)
+BASELINE_METHOD = "opening"           # morphological opening; must match the library (checked in load_reference)
 MAX_FILE_BYTES = 20_000_000
 
 CALCULATED_KINDS = ("dif_calculated", "xy_calculated")
 KIND_LABELS = {
-    "xy_experimental": "Experimental scan",
+    "xy_experimental": "Measured scan",
     "xy_calculated": "Calculated profile",
-    "dif_calculated": "Calculated peak list (DIF)",
-    "xy_mixture": "Experimental scan (mixture)",
+    "dif_calculated": "Calculated peak list",
+    "xy_mixture": "Measured scan (mixture)",
     "xy_other": "Other (single crystal, etc.)",
 }
 
@@ -245,7 +246,11 @@ def pattern_from_xy(x, y, wl=None, x_is_cu=False):
         return None
     vi = v[inside]
     win = max(3, int(round(BASELINE_WINDOW_DEG / STEP)))
-    vi = vi - uniform_filter1d(minimum_filter1d(vi, win), win)
+    # Background by morphological opening (rolling min, then rolling max), lightly smoothed and kept below the
+    # data. Unlike a plain rolling minimum it follows steep sloping backgrounds (e.g. at low angles) exactly,
+    # while still not climbing into peaks narrower than the window.
+    opened = maximum_filter1d(minimum_filter1d(vi, win), win)
+    vi = vi - np.minimum(uniform_filter1d(opened, win), vi)
     # Remove the noise floor before the sqrt. Otherwise sqrt inflates noise into a raised "floor" over the
     # whole range, which matches other noisy scans better than the clean peaks of calculated patterns.
     sigma = 1.4826 * np.median(np.abs(np.diff(vi))) / np.sqrt(2)     # robust point-to-point noise estimate
@@ -427,9 +432,10 @@ def load_reference(data_dir):
     if os.path.exists(cfg_path):
         with open(cfg_path) as f:
             cfg = json.load(f)
-        if cfg.get("noise_floor_sigmas") != NOISE_FLOOR_SIGMAS:
-            raise ValueError("this library was built with different preprocessing (noise floor). Rebuild it with "
-                             "build_reference.py or the current notebook.")
+        if (cfg.get("noise_floor_sigmas") != NOISE_FLOOR_SIGMAS
+                or cfg.get("baseline_method", "rolling_min") != BASELINE_METHOD):
+            raise ValueError("this library was built with different preprocessing (noise floor or baseline method). "
+                             "Rebuild it with build_reference.py or the current notebook.")
     meta = pd.read_csv(os.path.join(data_dir, "xrd_reference_meta.csv"), keep_default_na=False)
     if len(meta) != len(X):
         raise ValueError("xrd_reference_meta.csv and xrd_reference.npz have different numbers of rows.")
@@ -456,6 +462,132 @@ def calibration(ev: pd.DataFrame | None, sim: float, tag: str = "", window: floa
         return None
     return {"n": int(len(sel)), "top1": float(sel[c_col].astype(bool).mean()),
             "top5": float(sel[t5_col].astype(bool).mean()) if t5_col in sel else None, "window": w}
+
+
+# ----------------------------------------------------------------------------- reliability checks
+def find_pattern_peaks(v, rel_prominence=0.08):
+    """Peak positions (2θ on GRID) and heights of a processed pattern."""
+    from scipy.signal import find_peaks
+    v = np.asarray(v, float)
+    if not np.any(v):
+        return np.array([]), np.array([])
+    idx, _ = find_peaks(v, prominence=rel_prominence * v.max(), distance=max(1, int(round(0.15 / STEP))))
+    return GRID[idx], v[idx]
+
+
+def assess_pattern(x_cu, y, q):
+    """Plain-language checks on how reliably an uploaded pattern can be compared.
+    Returns (readout dict, list of (level, message)), level in {'warn', 'note'}."""
+    x_cu = np.asarray(x_cu, float); y = np.asarray(y, float)
+    ok = np.isfinite(x_cu)
+    x_cu, y = x_cu[ok], y[ok]
+    inside = (x_cu >= TT_MIN) & (x_cu <= TT_MAX)
+    lo, hi = (float(x_cu[inside].min()), float(x_cu[inside].max())) if inside.any() else (np.nan, np.nan)
+    step = float(np.median(np.diff(x_cu))) if len(x_cu) > 1 else np.nan
+    # noise: robust point-to-point scatter relative to the tallest feature above the lowest 5 %
+    yi = y[inside] if inside.any() else y
+    sigma = 1.4826 * np.median(np.abs(np.diff(yi))) / np.sqrt(2) if len(yi) > 2 else np.nan
+    span = np.percentile(yi, 99.5) - np.percentile(yi, 5) if len(yi) else np.nan
+    snr = float(span / sigma) if sigma and np.isfinite(sigma) and sigma > 0 else np.inf
+    peaks, _ = find_pattern_peaks(q)
+    readout = {"range": (lo, hi), "points": int(inside.sum()), "step": step, "snr": snr, "peaks": int(len(peaks))}
+    notes = []
+    if np.isfinite(lo) and (hi - lo) < 30:
+        notes.append(("warn", f"Only {lo:.1f}–{hi:.1f}° 2θ (Cu Kα scale) overlaps the library's 5–90° range. "
+                              "Fewer peaks can be compared, so several minerals may fit equally well."))
+    elif np.isfinite(lo) and (lo > 20 or hi < 50):
+        notes.append(("note", f"Your pattern covers {lo:.1f}–{hi:.1f}°. Many minerals have strong peaks between "
+                              "20° and 50°, so a range that misses part of that window gives weaker evidence."))
+    if np.isfinite(step) and step > 0.1:
+        notes.append(("warn", f"The step size is {step:.2f}°. Sharp peaks may fall between points; 0.02–0.05° "
+                              "steps compare best."))
+    if snr < 15:
+        notes.append(("warn", "The pattern is very noisy compared with its peaks. Small peaks may be lost, so "
+                              "treat the ranking with extra caution."))
+    if len(peaks) < 3:
+        notes.append(("warn", f"Only {len(peaks)} clear peak(s) found. Many minerals share one or two peak "
+                              "positions, so a match on so few peaks is weak evidence."))
+    return readout, notes
+
+
+def unexplained_peaks(q, ref, shift_bins=0, rel_height=0.25, window_deg=0.2, ref_rel=0.05):
+    """Strong peaks of the query that the reference has (almost) nothing at, after the best shift.
+    Returns a list of (2θ, relative height) sorted by height. Many strong unexplained peaks suggest
+    a mixture, or that the candidate is wrong."""
+    qs = np.roll(np.asarray(q, float), shift_bins)
+    pos, h = find_pattern_peaks(qs)
+    if not len(pos):
+        return []
+    ref = np.asarray(ref, float)
+    rmax = ref.max() if ref.max() > 0 else 1.0
+    w = int(round(window_deg / STEP))
+    out = []
+    for p, hh in zip(pos, h):
+        if hh < rel_height * qs.max():
+            continue
+        i = int(np.argmin(np.abs(GRID - p)))
+        if ref[max(0, i - w):i + w + 1].max() < ref_rel * rmax:
+            out.append((float(p), float(hh / qs.max())))
+    return sorted(out, key=lambda t: -t[1])
+
+
+def two_phase_fit(X, names, q, mask=None, n_first=10, min_share=0.15):
+    """Best non-negative combination a·X[i] + b·X[j] of two *different* minerals, for a possible mixture.
+    i is taken from the n_first best single matches; j from the whole (masked) library.
+    Returns a dict (single and pair cosine similarity, gain, indices, share of j) or None.
+    The 'share' is the second mineral's share of the fitted processed pattern, NOT a weight fraction."""
+    s = X @ q
+    if mask is not None:
+        s = np.where(mask, s, -np.inf)
+    order = np.argsort(-s)
+    if not np.isfinite(s[order[0]]):
+        return None
+    single_i, single = int(order[0]), float(s[order[0]])
+    best = None
+    for i in order[:n_first]:
+        if not np.isfinite(s[i]):
+            break
+        g = X @ X[i]
+        den = np.clip(1.0 - g ** 2, 1e-6, None)
+        a = (s[i] - g * s) / den
+        b = (s - g * s[i]) / den
+        with np.errstate(invalid="ignore"):
+            share = b / (a + b)
+            n2 = (s[i] ** 2 + s ** 2 - 2 * g * s[i] * s) / den
+            ok = np.isfinite(s) & (a > 0) & (b > 0) & (names != names[i]) & (share >= min_share) & (share <= 1 - min_share)
+        n2 = np.where(ok, n2, -np.inf)
+        j = int(np.argmax(n2))
+        if np.isfinite(n2[j]) and (best is None or n2[j] > best["pair"] ** 2):
+            best = {"i": int(i), "j": j, "pair": float(np.sqrt(n2[j])), "share_j": float(share[j]),
+                    "a": float(a[j]), "b": float(b[j])}
+    if best is None or best["pair"] <= single:
+        return None
+    best.update(single=single, single_i=single_i, gain=best["pair"] - single)
+    return best
+
+
+def two_phase_fit_shifted(X, names, q, mask=None, shift_bins=0, n_first=6):
+    """two_phase_fit over query shifts of -shift_bins..+shift_bins grid steps; keeps the best pair fit.
+    The returned 'single' is the best single match at that same shift, so 'gain' compares like with like."""
+    best = None
+    for s in range(-shift_bins, shift_bins + 1):
+        qs = np.roll(q, s)
+        if s > 0:
+            qs[:s] = 0
+        elif s < 0:
+            qs[s:] = 0
+        n = np.linalg.norm(qs)
+        if n == 0:
+            continue
+        fit = two_phase_fit(X, names, qs / n, mask=mask, n_first=n_first)
+        if fit and (best is None or fit["pair"] > best["pair"]):
+            best = {**fit, "shift": s}
+    return best
+
+
+def tt_to_d(tt):
+    """Cu Kα 2θ (degrees) -> d-spacing (Å)."""
+    return CU_KA / (2 * np.sin(np.radians(np.asarray(tt, float) / 2)))
 
 
 def to_csv_bytes(df: pd.DataFrame) -> bytes:

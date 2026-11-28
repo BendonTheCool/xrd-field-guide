@@ -84,6 +84,17 @@ def main(argv=None):
     print(meta.kind.value_counts().to_string())
 
     ev = evaluate(X, meta)
+    # How much a two-mineral fit "improves" single-mineral scans: the baseline for the app's mixture check
+    names = meta.name.to_numpy(dtype=object)
+    samples = meta["sample"].to_numpy(dtype=object)
+    gains = []
+    for r in ev.row:
+        # same search as the app's default (±0.15° offset tolerance = 3 grid steps)
+        fit = xc.two_phase_fit_shifted(X, names, X[r], mask=samples != samples[r], shift_bins=3)
+        gains.append(fit["gain"] if fit else 0.0)
+    ev["pair_gain"] = gains
+    print("two-mineral fit gain on single-mineral scans: median %.3f, 90th pct %.3f" %
+          (np.median(gains), np.percentile(gains, 90)))
     print(f"leave-one-sample-out: {len(ev)} experimental queries over {ev.truth.nunique()} minerals, "
           f"top-1 {ev.correct.mean():.3f}, top-5 {ev.in_top5.mean():.3f}")
     two = ev.in_top5_exp | ev.in_top5_calc
@@ -100,6 +111,7 @@ def main(argv=None):
                    "baseline_window_deg": xc.BASELINE_WINDOW_DEG, "smooth_sigma_bins": xc.SMOOTH_SIGMA_BINS,
                    "intensity_transform": "sqrt", "normalisation": "L2", "metric": "cosine",
                    "dif_fwhm_deg": xc.DIF_FWHM_DEG, "noise_floor_sigmas": xc.NOISE_FLOOR_SIGMAS,
+                   "baseline_method": xc.BASELINE_METHOD,
                    "reference_xy_categories": cats, "exclude_mo": not a.keep_mo,
                    "top1_accuracy": float(ev.correct.mean()), "top5_accuracy": float(ev.in_top5.mean()),
                    "queries": int(len(ev))}, f, indent=2)
