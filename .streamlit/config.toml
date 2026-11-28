@@ -1,0 +1,13 @@
+[server]
+# Uploads are parsed as plain text in memory and never saved; keep them small.
+maxUploadSize = 5
+enableXsrfProtection = true
+enableCORS = true
+
+[client]
+# Don't show Python tracebacks to visitors.
+showErrorDetails = false
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

@@ -1,0 +1,21 @@
+{
+  "wavelength_ref": 1.541838,
+  "tt_min": 5.0,
+  "tt_max": 90.0,
+  "step": 0.05,
+  "baseline_window_deg": 2.0,
+  "smooth_sigma_bins": 1.0,
+  "intensity_transform": "sqrt",
+  "normalisation": "L2",
+  "metric": "cosine",
+  "dif_fwhm_deg": 0.15,
+  "noise_floor_sigmas": 3.0,
+  "reference_xy_categories": [
+    "experimental",
+    "calculated"
+  ],
+  "exclude_mo": true,
+  "top1_accuracy": 0.8198198198198198,
+  "top5_accuracy": 0.9425675675675675,
+  "queries": 888
+}

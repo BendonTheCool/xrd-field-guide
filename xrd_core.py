@@ -1,0 +1,464 @@
+"""Core logic for the XRD mineral matcher: RRUFF parsers, preprocessing, the reference library and k-NN search.
+
+The same preprocessing is used by the Kaggle notebook, so a library built there (xrd_reference.npz +
+xrd_reference_meta.csv) and one built with build_reference.py are interchangeable.
+"""
+from __future__ import annotations
+
+import collections
+import glob
+import io
+import json
+import os
+import re
+import zipfile
+
+import numpy as np
+import pandas as pd
+from scipy.ndimage import gaussian_filter1d, minimum_filter1d, uniform_filter1d
+
+CU_KA = 1.541838                      # weighted Cu Kα wavelength (Å) used by RRUFF / XPOW
+MO_KA = 0.71073
+WAVELENGTHS = {                       # common anode wavelengths (weighted Kα, Å)
+    "Cu Kα (1.5418 Å)": CU_KA,
+    "Co Kα (1.7903 Å)": 1.790260,
+    "Fe Kα (1.9373 Å)": 1.937355,
+    "Cr Kα (2.2910 Å)": 2.291000,
+    "Mo Kα (0.7107 Å)": MO_KA,
+    "Ag Kα (0.5609 Å)": 0.560884,
+}
+TT_MIN, TT_MAX, STEP = 5.0, 90.0, 0.05
+GRID = np.round(np.arange(TT_MIN, TT_MAX + STEP / 2, STEP), 4)
+BASELINE_WINDOW_DEG, SMOOTH_SIGMA_BINS, DIF_FWHM_DEG = 2.0, 1.0, 0.15
+NOISE_FLOOR_SIGMAS = 3.0              # subtract this many noise σ after baseline removal (tuned: 2–5 all similar)
+MAX_FILE_BYTES = 20_000_000
+
+CALCULATED_KINDS = ("dif_calculated", "xy_calculated")
+KIND_LABELS = {
+    "xy_experimental": "Experimental scan",
+    "xy_calculated": "Calculated profile",
+    "dif_calculated": "Calculated peak list (DIF)",
+    "xy_mixture": "Experimental scan (mixture)",
+    "xy_other": "Other (single crystal, etc.)",
+}
+
+
+# ----------------------------------------------------------------------------- RRUFF file parsers
+FNAME = re.compile(r"^(?P<name>.+?)__(?P<rid>[RX]\d{6})(?:-(?P<suffix>\d+))?__(?P<kind>.+)__[0-9a-f]+\.(?:txt|rtf)$", re.I)
+X_WL = re.compile(r"X-RAY WAVELENGTHS?:\s*([\d.]+)(?:\s+([\d.]+))?", re.I)
+DIF_ROW = re.compile(r"^\s*(\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s*$")
+DIF_ROW2 = re.compile(r"^\s*(\d+\.\d+)\s*/\s*(\d+\.\d+)\s+(\d+\.\d+)\s*/\s*(\d+\.\d+)\s+(\d+\.\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s*$")
+REFINED = re.compile(r"refined from (?:the )?(?:powder pattern|single crystal data) (?:of|for)\s+([RX]\d{6})", re.I)
+IMPURE = re.compile(r"mix|\bwith\b|includes|contamina|\bminor\b|\btrace\b|sharp peak|another phase|"
+                    r"amorphous|consistent with|also present|percent|%", re.I)
+
+
+def parse_filename(fname: str) -> dict | None:
+    """RRUFF file name -> mineral name, RRUFF ID, suffix and file type (None if not an RRUFF powder file)."""
+    m = FNAME.match(os.path.basename(fname))
+    if not m:
+        return None
+    kind = m["kind"].lower()
+    ftype = ("dif" if "dif_file" in kind else "xy_raw" if "xy_raw" in kind
+             else "xy_processed" if "xy_processed" in kind else None)
+    if ftype is None:
+        return None
+    return {"name": m["name"].strip(), "rruff_id": m["rid"].upper(), "suffix": m["suffix"] or "",
+            "ftype": ftype, "file": os.path.basename(fname)}
+
+
+def rtf_to_text(rtf: str) -> str:
+    """Minimal RTF -> plain text, enough for RRUFF's DIF .rtf files (one \\par per line)."""
+    t = rtf.replace("\x00", "").replace("\r", "").replace("\n", "")
+    t = re.sub(r"\{\\\*[^{}]*\}", "", t)
+    t = re.sub(r"\{\\fonttbl(?:[^{}]|\{[^{}]*\})*\}", "", t)
+    t = re.sub(r"\\par\b ?", "\n", t)
+    t = re.sub(r"\\'[0-9a-fA-F]{2}", "", t)
+    t = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", t)
+    return t.replace("{", "").replace("}", "")
+
+
+def parse_dif(text: str) -> dict:
+    """DIF peak list -> dict. A Kα1/Kα2 doublet row becomes one peak at the Kα1 position, intensity I1 + I2."""
+    m = X_WL.search(text)
+    wl = float(m[1]) if m else None
+    peaks, fmt, seen = [], None, set()
+    for line in text.splitlines():
+        key = line.strip()
+        if key in seen:
+            continue
+        a, b = DIF_ROW.match(line), DIF_ROW2.match(line)
+        if a:
+            peaks.append((float(a[1]), float(a[2]))); fmt = fmt or "single"
+        elif b:
+            peaks.append((float(b[1]), float(b[3]) + float(b[4]))); fmt = "doublet"
+        else:
+            continue
+        seen.add(key)
+    r = REFINED.search(text)
+    return {"peaks": peaks, "wavelength": wl or CU_KA, "wavelength_stated": wl, "dif_format": fmt,
+            "refined_from": r[1].upper() if r else ""}
+
+
+def parse_xy(text: str):
+    """RRUFF XY profile -> (header dict, sorted unique x, clipped y)."""
+    meta, xs, ys = {}, [], []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("##"):
+            k, _, v = s[2:].partition("=")
+            if k.strip().upper() != "END":
+                meta[k.strip().upper()] = v.strip()
+            continue
+        p = re.split(r"[,;\s]+", s)
+        if len(p) < 2:
+            continue
+        try:
+            x, y = float(p[0]), float(p[1])
+        except ValueError:
+            continue
+        if np.isfinite(x) and np.isfinite(y):
+            xs.append(x); ys.append(y)
+    x, y = np.asarray(xs), np.asarray(ys)
+    order = np.argsort(x, kind="stable"); x, y = x[order], y[order]
+    x, first = np.unique(x, return_index=True)
+    return meta, x, np.clip(y[first], 0, None)
+
+
+def classify_xy(meta: dict) -> str:
+    d = meta.get("DIFFRACTION SAMPLE DESCRIPTION", "").strip()
+    low = d.lower()
+    if "mo radiation" in low:
+        return "mo"
+    if "calculat" in low or "computed" in low:
+        return "calculated"
+    if IMPURE.search(d):
+        return "mixture"
+    if not low.startswith("powder"):
+        return "other"
+    return "experimental"
+
+
+def decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def iter_rruff_files(paths):
+    """Yield (basename, bytes) for every RRUFF powder file in the given zips / folders / files."""
+    seen = set()
+    files = []
+    for p in paths:
+        files += sorted(glob.glob(os.path.join(p, "**", "*"), recursive=True)) if os.path.isdir(p) else [p]
+    for p in files:
+        if not os.path.isfile(p):
+            continue
+        low = p.lower()
+        if low.endswith((".txt", ".rtf")):
+            b = os.path.basename(p)
+            if b in seen or not parse_filename(b) or os.path.getsize(p) > MAX_FILE_BYTES:
+                continue
+            seen.add(b)
+            with open(p, "rb") as f:
+                yield b, f.read()
+        elif low.endswith(".zip"):
+            with zipfile.ZipFile(p) as zf:
+                for info in zf.infolist():
+                    b = os.path.basename(info.filename)
+                    if info.is_dir() or b in seen or not parse_filename(b) or info.file_size > MAX_FILE_BYTES:
+                        continue
+                    seen.add(b)
+                    yield b, zf.read(info)
+
+
+def load_records(paths):
+    records, skipped = [], collections.Counter()
+    for fname, raw in iter_rruff_files(paths):
+        info = parse_filename(fname)
+        text = decode(raw)
+        if fname.lower().endswith(".rtf"):
+            text = rtf_to_text(text)
+        if info["ftype"] == "dif":
+            d = parse_dif(text)
+            if not d["peaks"]:
+                skipped["DIF without intensities"] += 1
+                continue
+            records.append({**info, **d, "category": "dif", "meta": {}, "x": np.array([]), "y": np.array([])})
+        else:
+            meta, x, y = parse_xy(text)
+            if len(x) < 50:
+                skipped["XY with < 50 points"] += 1
+                continue
+            cat = classify_xy(meta)
+            records.append({**info, "meta": meta, "x": x, "y": y, "category": cat, "peaks": [],
+                            "wavelength": MO_KA if cat == "mo" else CU_KA, "wavelength_stated": None,
+                            "dif_format": None, "refined_from": ""})
+    return records, skipped
+
+
+# ----------------------------------------------------------------------------- preprocessing
+def to_cu_2theta(tt, wl):
+    """Convert 2θ measured at wavelength wl to the Cu Kα equivalent via Bragg's law (same d-spacing)."""
+    tt = np.asarray(tt, float)
+    if wl is None or abs(wl - CU_KA) < 1e-4:
+        return tt
+    s = CU_KA / wl * np.sin(np.radians(tt / 2))
+    out = np.full_like(tt, np.nan)
+    ok = (s > 0) & (s < 1)
+    out[ok] = 2 * np.degrees(np.arcsin(s[ok]))
+    return out
+
+
+def d_to_cu_2theta(d):
+    d = np.asarray(d, float)
+    s = CU_KA / (2 * d)
+    out = np.full_like(d, np.nan)
+    ok = (d > 0) & (s < 1)
+    out[ok] = 2 * np.degrees(np.arcsin(s[ok]))
+    return out
+
+
+def finish(v, smooth_bins=SMOOTH_SIGMA_BINS):
+    v = np.clip(v, 0, None)
+    if smooth_bins:
+        v = gaussian_filter1d(v, smooth_bins)
+    v = np.sqrt(v)
+    n = np.linalg.norm(v)
+    return v / n if n > 0 else v
+
+
+def pattern_from_xy(x, y, wl=None, x_is_cu=False):
+    """Experimental profile -> unit vector on GRID (Cu Kα 2θ), baseline removed, sqrt-scaled."""
+    x = np.asarray(x, float) if x_is_cu else to_cu_2theta(x, wl)
+    y = np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y); x, y = x[ok], y[ok]
+    x, idx = np.unique(x, return_index=True); y = y[idx]
+    if len(x) < 20:
+        return None
+    v = np.interp(GRID, x, y, left=np.nan, right=np.nan)
+    inside = np.isfinite(v)
+    if inside.sum() < 50:
+        return None
+    vi = v[inside]
+    win = max(3, int(round(BASELINE_WINDOW_DEG / STEP)))
+    vi = vi - uniform_filter1d(minimum_filter1d(vi, win), win)
+    # Remove the noise floor before the sqrt. Otherwise sqrt inflates noise into a raised "floor" over the
+    # whole range, which matches other noisy scans better than the clean peaks of calculated patterns.
+    sigma = 1.4826 * np.median(np.abs(np.diff(vi))) / np.sqrt(2)     # robust point-to-point noise estimate
+    vi = vi - NOISE_FLOOR_SIGMAS * sigma
+    out = np.zeros_like(GRID); out[inside] = vi
+    return finish(out)
+
+
+def pattern_from_peaks(peaks, wl=None, fwhm=DIF_FWHM_DEG):
+    """Stick pattern (2θ, I) -> continuous unit vector on GRID with Gaussian peaks."""
+    if not len(peaks):
+        return None
+    tt, I = np.array(peaks, float).T
+    tt = to_cu_2theta(tt, wl); ok = np.isfinite(tt); tt, I = tt[ok], I[ok]
+    if not len(tt):
+        return None
+    sig = fwhm / 2.3548
+    v = (I[:, None] * np.exp(-0.5 * ((GRID[None, :] - tt[:, None]) / sig) ** 2)).sum(0)
+    return finish(v, smooth_bins=0)
+
+
+# ----------------------------------------------------------------------------- reference library
+KIND = {"dif": "dif_calculated", "experimental": "xy_experimental", "calculated": "xy_calculated",
+        "mixture": "xy_mixture", "other": "xy_other", "mo": "xy_mo"}
+
+
+def build_library(records, reference_xy_categories=("experimental", "calculated"), exclude_mo=True):
+    """records -> (X, meta). X rows are unit vectors on GRID; meta has one row per pattern."""
+    mo_samples = {r["rruff_id"] for r in records
+                  if r["category"] == "mo" or (r["ftype"] == "dif" and r["wavelength_stated"]
+                                               and abs(r["wavelength_stated"] - MO_KA) < 0.01)}
+    cs_of, chem_of = {}, {}
+    for r in records:
+        m = re.search(r"crystal system:\s*([A-Za-z\-]+)", r["meta"].get("CELL PARAMETERS", ""))
+        if m:
+            cs_of.setdefault(r["rruff_id"], m[1].lower())
+        if r["meta"].get("IDEAL CHEMISTRY"):
+            chem_of.setdefault(r["rruff_id"], r["meta"]["IDEAL CHEMISTRY"])
+    rows, vecs = [], []
+    for ri, r in enumerate(records):
+        if exclude_mo and r["rruff_id"] in mo_samples:
+            continue
+        if r["ftype"] != "dif" and r["category"] not in reference_xy_categories:
+            continue
+        v = (pattern_from_peaks(r["peaks"], r["wavelength"]) if r["ftype"] == "dif"
+             else pattern_from_xy(r["x"], r["y"], r["wavelength"]))
+        if v is None or not np.any(v):
+            continue
+        vecs.append(v.astype(np.float32))
+        x = r["x"]
+        rows.append({"rec_i": ri, "name": r["name"], "rruff_id": r["rruff_id"],
+                     "key": r["rruff_id"] + (f"-{r['suffix']}" if r["suffix"] else ""), "kind": KIND[r["category"]],
+                     "file": r["file"], "wavelength": r["wavelength"],
+                     "tt_min": float(x.min()) if len(x) else np.nan, "tt_max": float(x.max()) if len(x) else np.nan,
+                     "n_points": len(x), "n_peaks": len(r["peaks"]), "refined_from": r["refined_from"],
+                     "crystal_system": cs_of.get(r["rruff_id"], "unknown"), "chemistry": chem_of.get(r["rruff_id"], ""),
+                     "description": r["meta"].get("DIFFRACTION SAMPLE DESCRIPTION", "")})
+    X = np.vstack(vecs)
+    meta = pd.DataFrame(rows)
+    meta["sample"] = meta.rruff_id
+    for col, fill in (("crystal_system", "unknown"), ("chemistry", "")):
+        known = meta[meta[col] != fill].groupby("name")[col].agg(lambda s: s.mode()[0])
+        meta.loc[meta[col] == fill, col] = meta.name.map(known).fillna(fill)
+    return X, meta
+
+
+# ----------------------------------------------------------------------------- user uploads
+class PatternError(ValueError):
+    """Raised with a message that is safe to show to the user."""
+
+
+COMMENT = re.compile(r"^\s*(#|;|!|//|%|\*)")
+NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+ROW = re.compile(rf"^\s*({NUM})\s*[,;\t ]\s*({NUM})(?:\s*[,;\t ]\s*.*)?$")
+
+
+def parse_user_pattern(raw: bytes, max_rows: int = 200_000):
+    """Uploaded/pasted bytes -> (x, y, header). Accepts two-or-more column text (comma, tab, space or
+    semicolon separated), with comment/header lines anywhere, including RRUFF '##KEY=value' files.
+    Never executes or unpickles anything; anything that is not plain numeric text is rejected."""
+    if not raw:
+        raise PatternError("The file is empty.")
+    if len(raw) > MAX_FILE_BYTES:
+        raise PatternError("The file is larger than 20 MB.")
+    if b"\x00" in raw[:4096]:
+        raise PatternError("This looks like a binary file. Please upload a plain-text two-column file (2θ, intensity).")
+    text = decode(raw)
+    header, xs, ys, skipped = {}, [], [], 0
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("##"):
+            k, _, v = s[2:].partition("=")
+            if k.strip():
+                header[k.strip().upper()[:60]] = v.strip()[:300]
+            continue
+        if COMMENT.match(s):
+            continue
+        m = ROW.match(s.replace("\u2212", "-"))
+        if not m:
+            skipped += 1
+            continue
+        xs.append(float(m[1])); ys.append(float(m[2]))
+        if len(xs) > max_rows:
+            raise PatternError(f"More than {max_rows:,} data rows – please downsample the pattern.")
+    x, y = np.asarray(xs), np.asarray(ys)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if len(x) < 50:
+        raise PatternError(f"Found only {len(x)} numeric (x, y) rows; at least 50 are needed. "
+                           "Expected two columns: 2θ (or d-spacing) and intensity.")
+    order = np.argsort(x, kind="stable")
+    x, y = x[order], y[order]
+    x, first = np.unique(x, return_index=True)
+    y = y[first]
+    return x, y, {"header": header, "skipped_lines": skipped}
+
+
+def query_vector(x, y, x_kind="2theta", wavelength=CU_KA, zero_shift=0.0):
+    """User pattern -> (unit vector on GRID, x converted to Cu 2θ). x_kind: '2theta' or 'd'."""
+    if x_kind == "d":
+        if np.nanmax(x) > 100 or np.nanmin(x) <= 0:
+            raise PatternError("d-spacings must be positive values in Å (typically 1–30 Å).")
+        x_cu = d_to_cu_2theta(x)
+    else:
+        if np.nanmin(x) < 0 or np.nanmax(x) > 180:
+            raise PatternError("2θ values must be between 0 and 180°.")
+        x_cu = to_cu_2theta(x + zero_shift, wavelength)
+    ok = np.isfinite(x_cu)
+    q = pattern_from_xy(x_cu[ok], y[ok], x_is_cu=True)
+    if q is None or not np.any(q):
+        raise PatternError("After converting to Cu Kα, too little of the pattern lies within 5–90° 2θ to compare.")
+    return q.astype(np.float32), x_cu
+
+
+def search(X, names, q, ref_mask=None, k=5, shift_bins=0, exclude=None):
+    """Cosine k-NN over reference rows. Returns a list of (row_index, similarity, best_shift_bins), best row
+    per mineral, for the top k minerals. shift_bins > 0 also tries shifting the query by ±shift_bins grid steps
+    (tolerates a small zero-offset error) and keeps the best similarity for each reference."""
+    sims = np.full(len(X), -np.inf, dtype=np.float32)
+    best_shift = np.zeros(len(X), dtype=int)
+    for s in range(-shift_bins, shift_bins + 1):
+        qs = np.roll(q, s)
+        if s > 0:
+            qs[:s] = 0
+        elif s < 0:
+            qs[s:] = 0
+        n = np.linalg.norm(qs)
+        if n == 0:
+            continue
+        cur = X @ (qs / n)
+        better = cur > sims
+        sims[better], best_shift[better] = cur[better], s
+    if ref_mask is not None:
+        sims[~ref_mask] = -np.inf
+    if exclude is not None:
+        sims[exclude] = -np.inf
+    out, seen = [], set()
+    for i in np.argsort(-sims):
+        if not np.isfinite(sims[i]):
+            break
+        if names[i] in seen:
+            continue
+        seen.add(names[i])
+        out.append((int(i), float(sims[i]), int(best_shift[i])))
+        if len(out) == k:
+            break
+    return out
+
+
+def load_reference(data_dir):
+    """Load the library written by the notebook or build_reference.py."""
+    npz = np.load(os.path.join(data_dir, "xrd_reference.npz"), allow_pickle=False)
+    X, grid = npz["X"].astype(np.float32), npz["grid"]
+    if len(grid) != len(GRID) or not np.allclose(grid, GRID):
+        raise ValueError("The reference grid does not match this app's grid (5–90°, 0.05° steps).")
+    cfg_path = os.path.join(data_dir, "xrd_config.json")
+    if os.path.exists(cfg_path):
+        with open(cfg_path) as f:
+            cfg = json.load(f)
+        if cfg.get("noise_floor_sigmas") != NOISE_FLOOR_SIGMAS:
+            raise ValueError("this library was built with different preprocessing (noise floor). Rebuild it with "
+                             "build_reference.py or the current notebook.")
+    meta = pd.read_csv(os.path.join(data_dir, "xrd_reference_meta.csv"), keep_default_na=False)
+    if len(meta) != len(X):
+        raise ValueError("xrd_reference_meta.csv and xrd_reference.npz have different numbers of rows.")
+    ev_path = os.path.join(data_dir, "evaluation_per_query.csv")
+    ev = pd.read_csv(ev_path) if os.path.exists(ev_path) else None
+    return X, meta, ev
+
+
+def calibration(ev: pd.DataFrame | None, sim: float, tag: str = "", window: float = 0.01):
+    """How often, in leave-one-sample-out testing, a top-1 answer with a similar score was right.
+    tag: '' = whole library, '_exp' = experimental-only list, '_calc' = calculated-only list. Only test queries
+    whose true mineral was present in that list are counted."""
+    s_col, c_col, t5_col, av_col = f"sim1{tag}", f"correct{tag}", f"in_top5{tag}", f"truth_available{tag}"
+    if ev is None or s_col not in ev or c_col not in ev or not len(ev):
+        return None
+    ev = ev[ev[av_col].astype(bool)] if av_col in ev else ev
+    w = window
+    while True:
+        sel = ev[(ev[s_col] >= sim - w) & (ev[s_col] <= sim + w)]
+        if len(sel) >= 30 or w > 0.2:
+            break
+        w *= 1.5
+    if len(sel) < 10:
+        return None
+    return {"n": int(len(sel)), "top1": float(sel[c_col].astype(bool).mean()),
+            "top5": float(sel[t5_col].astype(bool).mean()) if t5_col in sel else None, "window": w}
+
+
+def to_csv_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.StringIO()
+    df.to_csv(buf, index=False)
+    return buf.getvalue().encode("utf-8")

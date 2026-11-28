@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Raw RRUFF archives are inputs to build_reference.py, not part of the app
+*.zip
+
+# Local-only Streamlit settings and secrets
+.streamlit/secrets.toml
