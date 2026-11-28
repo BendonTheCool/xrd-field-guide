@@ -1,6 +1,8 @@
 [server]
 # Uploads are parsed as plain text in memory and never saved; keep them small.
 maxUploadSize = 5
+# Serve ./static (landing-page photos) at app/static/…
+enableStaticServing = true
 enableXsrfProtection = true
 enableCORS = true
 

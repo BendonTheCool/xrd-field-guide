@@ -28,7 +28,7 @@ MONO = "'Source Code Pro',Consolas,monospace"
 CSS = f"""
 <style>
   .block-container {{max-width: 1180px; padding-top: 2.4rem; padding-bottom: 4rem;}}
-  header[data-testid="stHeader"] {{background: transparent;}}
+  header[data-testid="stHeader"] {{background: {PAPER}; border-bottom: 1px solid {RULE};}}
   .kicker {{font-family: {SANS}; font-weight: 600; font-size: .74rem; letter-spacing: .16em;
             text-transform: uppercase; color: {MALACHITE}; margin-bottom: .35rem;}}
   .masthead-title {{font-family: {SERIF}; font-weight: 600; font-size: 2.7rem; line-height: 1.05;
@@ -94,10 +94,11 @@ CSS = f"""
 
 
 # ---------------------------------------------------------------------------- HTML fragments
-def masthead(n_patterns, n_minerals, n_measured, n_measured_minerals, n_calc, ev_summary):
+def masthead(n_patterns, n_minerals, n_measured, n_measured_minerals, n_calc, ev_summary,
+             title="XRD Field Guide", kicker="RRUFF powder diffraction · nearest-neighbour comparison"):
     left = (
-        '<div class="kicker">RRUFF powder diffraction &middot; nearest-neighbour comparison</div>'
-        '<div class="masthead-title">XRD Field Guide</div>'
+        f'<div class="kicker">{escape(kicker)}</div>'
+        f'<div class="masthead-title">{escape(title)}</div>'
         f'<p class="dek">Compare a powder X-ray diffraction pattern with {n_patterns:,} reference patterns of '
         f'{n_minerals:,} minerals and see which it most resembles. Every result is a <em>candidate to check</em>, '
         'not an identification.</p>')

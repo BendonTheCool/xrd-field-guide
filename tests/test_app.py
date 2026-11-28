@@ -9,7 +9,9 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP_DIR)
 import xrd_core as xc  # noqa: E402
 
-APP = os.path.join(APP_DIR, "app.py")
+APP = os.path.join(APP_DIR, "views", "identify.py")      # the matching tool page
+HOME = os.path.join(APP_DIR, "views", "home.py")         # the Overview page
+ROUTER = os.path.join(APP_DIR, "app.py")                 # entry point with top navigation
 EXAMPLE = open(os.path.join(APP_DIR, "examples", "example_pattern.xy"), encoding="utf-8").read()
 
 
@@ -41,6 +43,23 @@ def notes(at, label):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
+    # 0. the site entry point and the Overview page render without errors
+    at = AppTest.from_file(ROUTER, default_timeout=180).run()
+    assert not at.exception, at.exception
+    at = AppTest.from_file(HOME, default_timeout=180).run()
+    assert not at.exception, at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "Every crystal has a fingerprint." in text and "reference patterns" in text
+    assert "identify?mineral=Calcite" in text and "Wikimedia Commons" in text
+    print("overview page ->", len(at.markdown), "blocks,", len(at.expander), "FAQ items")
+    # 0b. a gallery link preselects that mineral in the tool
+    at = AppTest.from_file(APP, default_timeout=180)
+    at.query_params["mineral"] = "Quartz"
+    at.run()
+    assert not at.exception, at.exception
+    assert [s for s in at.selectbox if s.label == "Mineral"][0].value == "Quartz"
+    print("?mineral=Quartz ->", top(at))
+
     # 1. default page: a real RRUFF calcite scan with its own sample hidden
     at = AppTest.from_file(APP, default_timeout=180).run()
     assert not at.exception, at.exception
