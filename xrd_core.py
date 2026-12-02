@@ -585,6 +585,108 @@ def two_phase_fit_shifted(X, names, q, mask=None, shift_bins=0, n_first=6):
     return best
 
 
+# ----------------------------------------------------------------------------- peak lists (from reports or books)
+PEAK_ROW = re.compile(rf"^\s*({NUM})(?:\s*[,;\t ]\s*({NUM}))?(?:\s*[,;\t ].*)?$")
+
+
+def parse_peak_list(raw: bytes, max_peaks: int = 500):
+    """'position[, intensity]' per line -> (positions, intensities). A missing intensity counts as 100.
+    Comment and header lines are skipped. Raises PatternError with a message safe to show."""
+    if not raw or not raw.strip():
+        raise PatternError("The peak list is empty.")
+    if len(raw) > 1_000_000 or b"\x00" in raw[:4096]:
+        raise PatternError("This doesn't look like a plain-text peak list.")
+    pos, inten, skipped = [], [], 0
+    for line in decode(raw).splitlines():
+        s = line.strip()
+        if not s or s.startswith("##") or COMMENT.match(s):
+            continue
+        m = PEAK_ROW.match(s.replace("−", "-"))
+        if not m:
+            skipped += 1
+            continue
+        p, i = float(m[1]), float(m[2]) if m[2] is not None else 100.0
+        if not (np.isfinite(p) and np.isfinite(i)) or p <= 0 or i < 0:
+            skipped += 1
+            continue
+        pos.append(p); inten.append(i)
+        if len(pos) > max_peaks:
+            raise PatternError(f"More than {max_peaks} peaks – is this a full scan? Use Upload or Paste instead.")
+    if len(pos) < 3:
+        raise PatternError(f"Found {len(pos)} peak(s); at least 3 are needed. Expected one peak per line: "
+                           "position, then intensity (optional).")
+    return np.asarray(pos), np.asarray(inten), {"skipped_lines": skipped}
+
+
+def query_from_peaks(pos, inten, x_kind="d", wavelength=CU_KA, zero_shift=0.0):
+    """Peak list -> (unit vector on GRID, peak positions on the Cu 2θ scale). Drawn the same way as the
+    library's calculated DIF peak lists, so it compares like for like."""
+    pos, inten = np.asarray(pos, float), np.asarray(inten, float)
+    if x_kind == "d":
+        if pos.max() > 100:
+            raise PatternError("d-spacings must be in Å (typically 1–30 Å).")
+        tt = d_to_cu_2theta(pos)
+    else:
+        if pos.max() > 180:
+            raise PatternError("2θ values must be between 0 and 180°.")
+        tt = to_cu_2theta(pos + zero_shift, wavelength)
+    ok = np.isfinite(tt) & (tt >= TT_MIN) & (tt <= TT_MAX)
+    if ok.sum() < 3:
+        raise PatternError("Fewer than 3 peaks fall between 5° and 90° 2θ on the Cu Kα scale, so they can't be compared.")
+    q = pattern_from_peaks(list(zip(tt[ok], inten[ok])), CU_KA)
+    return q.astype(np.float32), tt[ok]
+
+
+# ----------------------------------------------------------------------------- wavelength sanity check
+def best_score(X, q, mask=None, shift_bins=3):
+    """Highest cosine similarity of q against the (masked) library, allowing small shifts."""
+    hits = search(X, np.arange(len(X)).astype(object), q, ref_mask=mask, k=1, shift_bins=shift_bins)
+    return hits[0][1] if hits else float("nan")
+
+
+def wavelength_check(X, x, y, chosen_wl, mask=None, x_kind="2theta", zero_shift=0.0, min_gain=0.08):
+    """If the pattern matches the library much better under another common X-ray tube, return
+    (tube name, its best score, the chosen tube's best score). Otherwise None. d-spacing input needs no check."""
+    if x_kind == "d":
+        return None
+    scores = {}
+    for name, wl in WAVELENGTHS.items():
+        try:
+            q, _ = query_vector(x, y, "2theta", wl, zero_shift)
+        except PatternError:
+            continue
+        scores[name] = best_score(X, q, mask)
+    chosen = next((n for n, wl in WAVELENGTHS.items() if abs(wl - chosen_wl) < 1e-4), None)
+    if chosen is None or chosen not in scores or not scores:
+        return None
+    best = max(scores, key=scores.get)
+    if best != chosen and scores[best] - scores[chosen] >= min_gain:
+        return best, scores[best], scores[chosen]
+    return None
+
+
+# ----------------------------------------------------------------------------- handling hazards
+HAZARD_ELEMENTS = {"As": "arsenic", "Pb": "lead", "Hg": "mercury", "Tl": "thallium", "Cd": "cadmium",
+                   "Be": "beryllium", "U": "uranium (radioactive)", "Th": "thorium (radioactive)"}
+ASBESTIFORM = {"Tremolite", "Actinolite", "Ferro-actinolite", "Anthophyllite", "Riebeckite", "Grunerite",
+               "Cummingtonite", "Chrysotile"}
+_ELEMENT = re.compile(r"[A-Z][a-z]?")
+
+
+def hazard_note(name: str, chemistry: str):
+    """A short handling warning for minerals that are risky to grind or handle, or None."""
+    found = []
+    for sym in dict.fromkeys(_ELEMENT.findall(str(chemistry))):
+        if sym in HAZARD_ELEMENTS:
+            found.append(HAZARD_ELEMENTS[sym])
+    parts = []
+    if str(name) in ASBESTIFORM:
+        parts.append("can occur as asbestos fibres")
+    if found:
+        parts.append("contains " + ", ".join(found))
+    return ("Handle with care: " + "; ".join(parts) + ". Don't breathe the dust.") if parts else None
+
+
 def tt_to_d(tt):
     """Cu Kα 2θ (degrees) -> d-spacing (Å)."""
     return CU_KA / (2 * np.sin(np.radians(np.asarray(tt, float) / 2)))

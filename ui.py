@@ -89,6 +89,17 @@ CSS = f"""
   table.facts td {{padding: .3rem .4rem .3rem 0; border-bottom: 1px solid {RULE};}}
   table.facts td.v {{font-family: {MONO}; text-align: right; color: {INK};}}
   .credit {{font-size: .82rem; color: {MUTED}; line-height: 1.5; margin-top: .8rem;}}
+  table.idx .hz {{font-family: {SANS}; font-size: .8rem; color: {OCHRE}; margin-top: .2rem; line-height: 1.35;}}
+  /* Streamlit's markdown table styles draw a full grid; these tables use horizontal rules only */
+  table.idx, table.idx tr, table.idx td, table.facts, table.facts tr, table.facts td {{
+    border-left: none !important; border-right: none !important; border-top: none !important;
+    background: transparent !important;}}
+  table.idx td, table.facts td {{border-bottom: 1px solid {RULE} !important;}}
+  table.idx tr:first-child td {{border-top: 1px solid {INK} !important;}}
+  @media (max-width: 640px) {{
+    .sec {{flex-wrap: wrap;}}
+    .sec .aside {{margin-left: 0; width: 100%; padding-left: 2.1rem;}}
+  }}
 </style>
 """
 
@@ -141,6 +152,8 @@ def index_table(rows):
         meta = " &middot; ".join(bits)
         if r.get("rid"):
             meta += f' &middot; <span class="id">{escape(r["rid"])}</span>'
+        if r.get("hazard"):
+            meta += f'<div class="hz">▲ {escape(r["hazard"])}</div>'
         pct = max(0.0, min(1.0, float(r["sim"]))) * 100
         out.append(
             f'<tr class="{"lead" if r["rank"] == 1 else ""}"><td class="rank">{r["rank"]:02d}</td>'

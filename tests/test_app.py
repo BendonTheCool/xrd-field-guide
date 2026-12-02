@@ -92,6 +92,29 @@ def main():
     print("pasted Mo 2θ ->", top(at))
     assert top(at)["exp"][0] == "Calcite"
 
+    # 3b. Mo data left on the Cu setting triggers the wavelength warning; correct Cu data does not
+    at = paste("\n".join(f"{a:.4f} {b}" for a, b in zip(mo, inten)))
+    print("Mo data, Cu setting -> wavelength note:", bool(notes(at, "Wavelength?")))
+    assert notes(at, "Wavelength?") and "Mo" in notes(at, "Wavelength?")[0]
+    assert not notes(paste(EXAMPLE), "Wavelength?")
+
+    # 3c. a textbook-style calcite peak list (d-spacings, intensities)
+    at = new_app("Peak list")
+    at.text_area[0].set_value("d, I\n3.035, 100\n3.86, 12\n2.495, 14\n2.285, 18\n2.095, 18\n1.913, 17\n1.875, 17\n"
+                              "1.604, 8\n1.525, 5\n1.518, 4\n1.440, 5\n1.422, 3").run()
+    assert not at.exception, at.exception
+    full = at.session_state["_top"]
+    print("calcite peak list ->", top(at))
+    assert "Calcite" in full["calc"][:3] or "Calcite" in full["exp"][:3]
+
+    # 3d. hazard notes appear on risky candidates (tremolite can be asbestiform)
+    at = AppTest.from_file(APP, default_timeout=180)
+    at.query_params["mineral"] = "Tremolite"
+    at.run()
+    assert not at.exception, at.exception
+    print("tremolite hazard note:", any("asbestos" in m.value for m in at.markdown))
+    assert any("asbestos" in m.value for m in at.markdown)
+
     # 4. short-range / coarse data produce cautions, not failures
     sel = (tt >= 25) & (tt <= 45)
     at = paste("\n".join(f"{a:.2f} {b}" for a, b in zip(tt[sel][::4], np.array(inten)[sel][::4])))

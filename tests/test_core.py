@@ -122,6 +122,46 @@ def test_search_and_shift():
     assert names[xc.search(X, names, q, k=1, exclude=np.array([True, False]))[0][0]] == "Quartz-like"
 
 
+def test_peak_list():
+    pos, inten, info = xc.parse_peak_list(b"d (A), I\n3.035, 100\n# a comment\n2.285 18\n2.095;27\n1.913\n")
+    assert list(pos) == [3.035, 2.285, 2.095, 1.913] and list(inten) == [100, 18, 27, 100]
+    assert info["skipped_lines"] == 1                      # the header line
+    for bad, msg in ((b"", "empty"), (b"3.0, 100\n2.0, 50\n", "at least 3"), (b"\x00\x01" * 50, "plain-text")):
+        try:
+            xc.parse_peak_list(bad)
+        except xc.PatternError as e:
+            assert msg in str(e), (msg, str(e))
+        else:
+            raise AssertionError(f"accepted bad peak list ({msg})")
+    # a calcite-like stick list, given as d-spacings, finds the calcite-like reference
+    pk_a, pk_b = [(23.1, 8), (29.4, 100), (36.0, 14), (39.4, 20)], [(26.6, 100), (20.9, 22), (50.1, 14)]
+    X = np.vstack([xc.pattern_from_peaks(pk_a), xc.pattern_from_peaks(pk_b)]).astype(np.float32)
+    names = np.array(["Calcite-like", "Quartz-like"], dtype=object)
+    tt = np.array([t for t, _ in pk_a]); d = xc.tt_to_d(tt)
+    q, tt_cu = xc.query_from_peaks(d, [a for _, a in pk_a], "d")
+    assert np.allclose(tt_cu, tt, atol=1e-6)
+    assert names[xc.search(X, names, q, k=1)[0][0]] == "Calcite-like"
+
+
+def test_wavelength_check():
+    pk_a, pk_b = [(23.1, 8), (29.4, 100), (36.0, 14), (39.4, 20), (47.5, 17)], [(26.6, 100), (20.9, 22), (50.1, 14)]
+    X = np.vstack([xc.pattern_from_peaks(pk_a), xc.pattern_from_peaks(pk_b)]).astype(np.float32)
+    x, y = peaks_profile(pk_a, noise=2)
+    assert xc.wavelength_check(X, x, y, xc.CU_KA) is None              # right tube chosen: no warning
+    d = xc.CU_KA / (2 * np.sin(np.radians(x / 2)))
+    mo = 2 * np.degrees(np.arcsin(xc.MO_KA / (2 * d)))
+    found = xc.wavelength_check(X, mo, y, xc.CU_KA)                      # Mo data read as Cu: warning
+    assert found and found[0].startswith("Mo") and found[1] > found[2]
+
+
+def test_hazard_note():
+    assert "lead" in xc.hazard_note("Galena", "PbS")
+    assert "asbestos" in xc.hazard_note("Tremolite", "[box]Ca_2_Mg_5_Si_8_O_22_(OH)_2_")
+    assert "arsenic" in xc.hazard_note("Realgar", "As_4_S_4_")
+    assert xc.hazard_note("Calcite", "Ca(CO_3_)") is None
+    assert xc.hazard_note("Cuprite", "Cu_2_O") is None                  # 'Cu' must not read as uranium
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

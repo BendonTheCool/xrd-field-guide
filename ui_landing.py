@@ -39,7 +39,10 @@ CSS = f"""
   .lp-f1 {{left: 1%; top: 6%;}}  .lp-f2 {{left: 8%; top: 50%;}}  .lp-f3 {{left: 0; top: 80%; width: 104px;}}
   .lp-f4 {{right: 1%; top: 4%;}} .lp-f5 {{right: 9%; top: 47%;}} .lp-f6 {{right: 0; top: 79%; width: 104px;}}
   .lp-f3 .tile, .lp-f6 .tile {{width: 104px; height: 84px;}}
-  @media (max-width: 1100px) {{ .lp-float {{display: none;}} .lp-hero {{min-height: auto; padding-top: 1.5rem;}} }}
+  .lp-strip {{display: none; gap: .5rem; justify-content: center; margin: 2rem auto 0; max-width: 520px;}}
+  .lp-strip img {{width: 23%; aspect-ratio: 1; object-fit: cover; border-radius: 12px;}}
+  @media (max-width: 1100px) {{ .lp-float {{display: none;}} .lp-strip {{display: flex;}}
+                                .lp-hero {{min-height: auto; padding-top: 1.5rem;}} }}
 
   .lp-stats {{display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid {INK};
               border-bottom: 1px solid {RULE}; margin: 1rem 0 1rem;}}

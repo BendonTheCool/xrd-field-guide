@@ -25,24 +25,38 @@ python build_reference.py --input path\to\DIF.zip path\to\XY_Processed.zip --out
 Tests: `python tests/test_core.py` (parsers, conversions, search) and `python tests/test_app.py` (the whole page,
 run headless).
 
-## The page
+## The site
+
+Two pages behind a top navigation bar:
+
+- **Overview** (`views/home.py`): the landing page. It explains the project's goal, shows live library and accuracy
+  figures, walks through how the tool works (with a Bragg's-law diagram), and includes a mineral gallery that links
+  into the tool, the team, an FAQ, and data and photo credits. Small charts on it are drawn from real library data.
+- **Identify a pattern** (`views/identify.py`): the matching tool, described below. It accepts
+  `?mineral=<name>` to preselect a RRUFF scan, which the gallery uses.
+
+## The tool
 
 1. **Specimen.** Choose a pattern source:
    - **Upload** a plain-text file (`.xy`, `.txt`, `.csv`, `.dat`, `.asc`, up to 5 MB).
    - **Paste** two columns of numbers.
+   - **Peak list**: one peak per line (d-spacing or 2θ, then optional intensity), as in a lab report or
+     textbook table. Peaks are drawn like the library's calculated peak lists.
    - **RRUFF scan**: a real measurement, with its own sample hidden from the search.
    - **Simulated**: a simulated calcite scan, or a calcite + quartz mixture. Both are clearly labelled as
      simulated.
 
-   Then set the first column (2θ or d-spacing), the X-ray tube wavelength and any zero-shift correction. Search
-   settings: **k** (candidates per list), the allowed 2θ offset, and whether to include calculated references.
+   Then set the first column (2θ or d-spacing), the X-ray tube wavelength and any zero-shift correction. A
+   **wavelength check** warns when the pattern matches the library much better under a different common X-ray tube.
+   Search settings: **k** (candidates per list), the allowed 2θ offset, and whether to include calculated references.
 2. **The pattern.** The processed pattern on the library's Cu Kα scale, with detected peaks (hover for
    d-spacings) and unmeasured regions shaded. A readout shows range, points, step, peak count and
    signal-to-noise. Plain-language cautions flag a short range, a coarse step, heavy noise or too few peaks.
 3. **Candidate minerals.** Two ranked lists. *Measured references* are real RRUFF scans; *calculated references*
    are computed from crystal structures. Each list opens with a confidence note from held-out testing, e.g. "a
-   first place scoring near 0.97 was the right mineral in 100% of 113 test scans". Candidates can be downloaded
-   as CSV.
+   first place scoring near 0.97 was the right mineral in 100% of 113 test scans". Candidates that are risky to
+   grind or handle (asbestos-type amphiboles, or minerals containing arsenic, lead, mercury, thallium, cadmium,
+   beryllium, uranium or thorium) carry a **handling note**. Candidates can be downloaded as CSV.
 4. **Compare.** A mirror plot of your pattern above the axis against any candidate below it. Strong peaks with
    no counterpart in the candidate are marked. Below the plot, a **two-mineral check** shows the best non-negative
    fit of two references, and how unusual its improvement is compared with single-mineral test scans.
@@ -88,6 +102,12 @@ Checked file by file (RRUFF's download guide was not reachable):
 | Right mineral among the top five of either list | – | 95.0% |
 | …for minerals with no other measured scan (165) | – | 87.9% |
 
+**Peak lists** were tested the same way, by turning each held-out scan into a list of its strongest peaks. With
+15 peaks, the right mineral was first 80.0% of the time and in the top five 95.4% (one list). With only 8 peaks,
+the figures were 77.7% and 94.3%. The calculated list did better than the measured list for peak lists (77.3% vs
+69.5% top-1), as the app says. **The wavelength check**, run on 150 real copper scans, raised a false alarm on 3
+(2.0%). It caught molybdenum data mistakenly set to copper 126 times out of 150 (84%).
+
 These are clean library scans, so real uploads will usually score lower. The two-mineral check is a lead, not a
 detector. A second reference improves almost any fit: the median gain on single-mineral test scans is about 0.02,
 and 1 in 10 gain more than 0.06.
@@ -96,9 +116,14 @@ and 1 in 10 gain more than 0.06.
 
 | File | Purpose |
 |---|---|
-| `app.py` | Page structure and interaction |
+| `app.py` | Entry point: page config, theme CSS and top navigation |
+| `views/home.py` | The Overview landing page (edit `TEAM` at the top for your names) |
+| `views/identify.py` | The matching tool page |
+| `site_data.py` | Shared cached library loader, image credits and formatting helpers |
 | `ui.py` | Field-guide visual layer: palette, typography, chart styling, escaped HTML fragments |
-| `xrd_core.py` | RRUFF parsers, preprocessing, upload parser and checks, k-NN search, two-mineral fit, calibration |
+| `ui_landing.py` | Landing-page styles and small SVG drawings made from real data |
+| `xrd_core.py` | RRUFF parsers, preprocessing, upload and peak-list parsers, checks, k-NN search, two-mineral fit, wavelength check, hazard notes, calibration |
+| `static/img/` | Landing-page photos from Wikimedia Commons, with `credits.json` (author, licence, source) |
 | `build_reference.py` | Builds `data/` and runs the held-out test |
 | `examples/` | Simulated example patterns and the script that generates them |
 | `.streamlit/config.toml` | Theme, 5 MB upload limit, error details hidden from visitors |
@@ -109,3 +134,10 @@ and 1 in 10 gain more than 0.06.
 RRUFF Project. Lafuente B, Downs R T, Yang H, Stone N (2015) *The power of databases: the RRUFF project.* In:
 Highlights in Mineralogical Crystallography, T Armbruster and R M Danisi, eds. Berlin, Germany, W. De Gruyter,
 pp 1–30. Check RRUFF's terms before redistributing their data in a public deployment.
+
+## Photo credits
+
+Landing-page photos come from Wikimedia Commons and are credited on the page, as their licences require:
+calcite and almandine by James St. John (CC BY 2.0), quartz by Stephanie Clifford (CC BY 2.0), malachite by
+JJ Harrison (CC BY-SA 3.0), and the X-ray diffractometer by Hannes Grobe (CC BY 3.0). Source links are in
+`static/img/credits.json`. Diagrams and charts are original.

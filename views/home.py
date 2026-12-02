@@ -93,6 +93,7 @@ html(f"""
 resembles, with the evidence to check the answer yourself.</p>
 <div class="lp-cta"><a class="lp-btn primary" href="identify" target="_self">Identify a pattern</a>
 <a class="lp-btn ghost" href="#how-it-works" target="_self">See how it works</a></div>
+<div class="lp-strip">{img("calcite.jpg", "Calcite")}{img("quartz.jpg", "Quartz")}{img("almandine.jpg", "Almandine garnet")}{img("malachite.jpg", "Malachite")}</div>
 </div>
 """)
 
