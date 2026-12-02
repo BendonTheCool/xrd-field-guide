@@ -1,0 +1,51 @@
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+#root { height: 100%; }
+.xfg {
+  --ink: #1d1b18; --muted: #3f3a33; --malachite: #1F6B52; --paper: #F3EEE4;
+  --serif: 'Source Serif 4', 'Source Serif Pro', 'Iowan Old Style', Georgia, serif;
+  --sans: 'Source Sans 3', 'Source Sans Pro', system-ui, -apple-system, sans-serif;
+  --mono: 'Source Code Pro', Consolas, monospace;
+  position: relative; height: 100%; font-family: var(--sans); color: var(--ink);
+}
+.xfg-bg { position: absolute; inset: 0; border-radius: 28px; overflow: hidden; background:
+  radial-gradient(120% 90% at 15% 20%, #EFE6D4 0%, transparent 60%),
+  radial-gradient(90% 80% at 85% 70%, #1F6B52 0%, transparent 65%),
+  radial-gradient(70% 60% at 60% 10%, #B98C5A 0%, transparent 60%), #DCE5DA; }
+.xfg-grid { position: relative; z-index: 1; height: 100%; box-sizing: border-box; display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: center; gap: 12px; padding: 40px 44px; }
+.xfg-left { display: flex; flex-direction: column; align-items: flex-start; gap: 18px; }
+.xfg-panel-host { min-height: 10px; }
+.xfg-panel.glass-container { display: block; padding: 0; }
+.xfg-content { position: relative; z-index: 1; padding: 30px 34px 26px; max-width: 520px; box-sizing: border-box; }
+.xfg-eyebrow { font: 600 12px/1.4 var(--sans); letter-spacing: .16em; text-transform: uppercase;
+  color: var(--malachite); margin-bottom: 14px; }
+.xfg-title { font: 600 clamp(34px, 4.8vw, 62px)/1.02 var(--serif); letter-spacing: -.02em; margin: 0 0 16px; }
+.xfg-lead { font: 400 18px/1.55 var(--sans); color: var(--muted); margin: 0 0 18px; }
+.xfg-meta { font: 13px/1.5 var(--mono); color: var(--muted); }
+.xfg-actions { display: flex; gap: 14px; flex-wrap: wrap; min-height: 56px; padding-left: 4px; }
+.xfg-lattice { height: 100%; min-height: 320px; }
+.xfg-lattice canvas { outline: none; }
+
+/* Liquid Glass buttons: dark ink text on the light glass, bold for the primary action */
+.glass-button-text { color: var(--ink); font-family: var(--sans); font-weight: 600; }
+.xfg-btn-primary .glass-button-text { color: var(--paper); }
+.xfg-btn-primary canvas { filter: brightness(.38) saturate(1.2); }
+.glass-button:focus-visible { outline: 2px solid var(--malachite); outline-offset: 4px; }
+
+/* No-WebGL fallback */
+.xfg-panel-css { background: rgba(255, 255, 255, .55); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  border-radius: 30px; box-shadow: 0 25px 50px rgba(0, 0, 0, .18); }
+.xfg-css-btn { font: 600 16px var(--sans); padding: 13px 22px; border-radius: 999px; border: 0; cursor: pointer;
+  background: var(--ink); color: var(--paper); }
+.xfg-css-btn.ghost { background: rgba(255, 255, 255, .6); color: var(--ink); }
+
+@media (max-width: 760px) {
+  /* stacked layout: natural height, and Hero.jsx grows the iframe to fit it */
+  html, body, #root, .xfg, .xfg-grid { height: auto; }
+  .xfg-grid { grid-template-columns: 1fr; grid-template-rows: auto 190px; padding: 18px; gap: 6px; align-items: start; }
+  .xfg-content { padding: 22px 20px 18px; }
+  .xfg-title { font-size: 36px; }
+  .xfg-lead { font-size: 16px; }
+  .xfg-lattice { min-height: 190px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

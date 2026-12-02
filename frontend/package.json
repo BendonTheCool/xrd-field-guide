@@ -1,0 +1,22 @@
+{
+  "name": "xrd-field-guide-hero",
+  "private": true,
+  "description": "Overview-page hero for XRD Field Guide: ShaderGradient background, React Three Fiber crystal lattice, Liquid Glass panel. Built into ../web/ and embedded by views/home.py.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@react-three/fiber": "9.8.2",
+    "@shadergradient/react": "2.4.20",
+    "camera-controls": "3.1.2",
+    "html2canvas": "1.4.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.169.0",
+    "three-stdlib": "2.36.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

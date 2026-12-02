@@ -9,3 +9,6 @@ venv/
 
 # Local-only Streamlit settings and secrets
 .streamlit/secrets.toml
+
+# Frontend build tooling (the built bundle in web/ is committed)
+frontend/node_modules/

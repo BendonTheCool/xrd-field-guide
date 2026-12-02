@@ -32,8 +32,42 @@ Two pages behind a top navigation bar:
 - **Overview** (`views/home.py`): the landing page. It explains the project's goal, shows live library and accuracy
   figures, walks through how the tool works (with a Bragg's-law diagram), and includes a mineral gallery that links
   into the tool, the team, an FAQ, and data and photo credits. Small charts on it are drawn from real library data.
+  Its hero is a small React app (see *The hero* below).
 - **Identify a pattern** (`views/identify.py`): the matching tool, described below. It accepts
   `?mineral=<name>` to preselect a RRUFF scan, which the gallery uses.
+
+### The hero (frontend/)
+
+The Overview hero is built with three open-source libraries:
+
+- [ShaderGradient](https://github.com/ruucm/shadergradient) for the still malachite-and-paper gradient behind everything;
+- [React Three Fiber](https://github.com/pmndrs/react-three-fiber) for the rotating rock-salt crystal lattice, with two
+  atomic planes and an X-ray beam reflecting off them (Bragg reflection);
+- [Liquid Glass](https://github.com/dashersw/liquid-glass-js) for the glass panel holding the headline and the two
+  glass buttons.
+
+`frontend/` holds the source and `web/` the built bundle (`web/hero.js`, `web/hero.css`). **`web/` is committed**, so
+Streamlit Cloud needs no Node. `views/home.py` inlines the bundle into an `st.iframe` and passes the headline and
+live figures in as `window.HERO_DATA`. If `web/` is missing, the page falls back to a plain HTML hero.
+
+To change the hero, edit `frontend/src/` and rebuild (Node 18+). The running app picks up the new bundle on the
+next page load:
+
+```
+cd frontend
+npm install
+npm run build
+```
+
+Notes:
+
+- `three` is pinned to 0.169.0 because ShaderGradient's shaders fail to compile on newer versions.
+- Liquid Glass is vendored in `frontend/src/vendor/liquid-glass/` with its MIT licence, because it is not published
+  on npm. The header comment in `liquid-glass.js` names the upstream commit it was copied from.
+- Without WebGL, or while the 3D canvases are still starting, the same text and buttons are shown with CSS glass.
+- With "reduce motion" turned on, the lattice holds still.
+- Everything is bundled, so the hero makes no requests to other sites.
+- All dependencies are MIT-licensed.
 
 ## The tool
 
@@ -123,6 +157,8 @@ and 1 in 10 gain more than 0.06.
 | `ui.py` | Field-guide visual layer: palette, typography, chart styling, escaped HTML fragments |
 | `ui_landing.py` | Landing-page styles and small SVG drawings made from real data |
 | `xrd_core.py` | RRUFF parsers, preprocessing, upload and peak-list parsers, checks, k-NN search, two-mineral fit, wavelength check, hazard notes, calibration |
+| `frontend/` | Source of the Overview hero (React, React Three Fiber, ShaderGradient, Liquid Glass) and its esbuild script |
+| `web/` | The built hero bundle, committed so the deployed app doesn't need Node |
 | `static/img/` | Landing-page photos from Wikimedia Commons, with `credits.json` (author, licence, source) |
 | `build_reference.py` | Builds `data/` and runs the held-out test |
 | `examples/` | Simulated example patterns and the script that generates them |

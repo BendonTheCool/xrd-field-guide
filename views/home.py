@@ -11,7 +11,8 @@ import streamlit as st
 
 import ui_landing as L
 import xrd_core as xc
-from site_data import APP_DIR, LibraryMissing, image_credits, pretty_formula, reference, static_url
+from site_data import (APP_DIR, LibraryMissing, hero_document, image_credits, pretty_formula, reference,
+                       static_url)
 
 # ---------------------------------------------------------------------------- edit me
 TEAM = [
@@ -79,7 +80,24 @@ top5 = float(EVAL.in_top5.mean()) if EVAL is not None else None
 d = demo()
 
 # ---------------------------------------------------------------------------- hero
-html(f"""
+# The hero is a small React app (frontend/): a ShaderGradient background, a React Three Fiber crystal lattice and a
+# Liquid Glass panel. It runs in an iframe; if the bundle hasn't been built, the static HTML hero below is used.
+hero_doc = hero_document({
+    "eyebrow": "Student project · X-ray diffraction",
+    "title": "Every crystal has a fingerprint.",
+    "lead": "XRD Field Guide reads a powder X-ray diffraction pattern and suggests which minerals it most "
+            "resembles, with the evidence to check the answer yourself.",
+    "meta": f"{n_patterns:,} reference patterns · {n_minerals:,} minerals · open RRUFF data",
+    "primary": {"label": "Identify a pattern", "target": "identify"},
+    "secondary": {"label": "See how it works", "target": "#how-it-works"},
+})
+if hero_doc:
+    st.iframe(hero_doc, height=660)   # our own built bundle + server-computed numbers only (no user input)
+    # A link the hero's glass buttons can click in this page (the top navigation collapses on phones).
+    html('<a href="identify" target="_self" tabindex="-1" aria-hidden="true" '
+         'style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Identify a pattern</a>')
+else:
+    html(f"""
 <div class="lp-hero">
 <div class="lp-float lp-f1"><div class="tile">{img("calcite.jpg", "A calcite crystal")}</div>Calcite · CaCO₃</div>
 <div class="lp-float lp-f2"><div class="tile" style="background:{L.SAGE}">{L.spark_svg(d["quartz"], label="Diffraction pattern of quartz")}</div>Quartz, as X-rays see it</div>

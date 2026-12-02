@@ -49,7 +49,13 @@ def main():
     at = AppTest.from_file(HOME, default_timeout=180).run()
     assert not at.exception, at.exception
     text = " ".join(m.value for m in at.markdown)
-    assert "Every crystal has a fingerprint." in text and "reference patterns" in text
+    frames = at.get("iframe")
+    if frames:   # the built hero (web/hero.js): headline and stats travel in window.HERO_DATA inside the frame
+        hero = frames[0].proto.srcdoc
+        assert "Every crystal has a fingerprint." in hero and "reference patterns" in hero
+        assert "window.HERO_DATA" in hero and "</script" not in hero.split("<script>", 2)[2][:-len("</script></body></html>")]
+    else:        # no bundle: the static HTML hero
+        assert "Every crystal has a fingerprint." in text and "reference patterns" in text
     assert "identify?mineral=Calcite" in text and "Wikimedia Commons" in text
     print("overview page ->", len(at.markdown), "blocks,", len(at.expander), "FAQ items")
     # 0b. a gallery link preselects that mineral in the tool
