@@ -92,13 +92,18 @@ with col_in:
         if txt.strip():
             raw, query_label = txt.encode("utf-8"), "your pasted data"
     elif source == "Peak list":
-        txt = st.text_area("One peak per line: position, then intensity (optional)", height=170,
+        up_peaks = st.file_uploader("Peak-list file", type=["txt", "csv", "dat"], key="peak_file",
+                                    help="Plain text, one peak per line: position, then intensity (optional). "
+                                         "Header and # comment lines are skipped.")
+        txt = st.text_area("…or paste one peak per line: position, then intensity (optional)", height=170,
                            placeholder="3.035, 100\n2.285, 18\n2.095, 27\n1.913, 17\n…")
         st.markdown('<div class="muted">For peak tables from a lab report, a data sheet or a textbook. Positions '
                     'can be d-spacings (usual in tables) or 2θ angles. A missing intensity counts as 100. Use the '
                     '10–20 strongest peaks if you have them.</div>', unsafe_allow_html=True)
         if txt.strip():
             raw_peaks, query_label = txt.encode("utf-8"), "your peak list"
+        elif up_peaks is not None:
+            raw_peaks, query_label = up_peaks.getvalue(), "your peak-list file"
     elif source == "Simulated":
         ex = st.radio("Simulated specimen", list(EXAMPLES), horizontal=False)
         fname, desc = EXAMPLES[ex]
@@ -163,7 +168,17 @@ with col_in:
                 st.markdown(f'<div class="muted">Skipped {info["skipped_lines"]} line(s) that were not numbers '
                             '(headers, comments).</div>', unsafe_allow_html=True)
         except xc.PatternError as e:
-            st.markdown(ui.note(ui.escape(str(e)), "warn", "Cannot compare"), unsafe_allow_html=True)
+            msg = ui.escape(str(e))
+            if raw is not None and source in ("Upload", "Paste"):
+                try:   # a short table of peaks given where a full scan is expected: say where it belongs
+                    n_peaks = len(xc.parse_peak_list(raw)[0])
+                except Exception:
+                    n_peaks = None
+                if n_peaks is not None and n_peaks < 50:
+                    msg = (f"This has only {n_peaks} rows, so it looks like a <b>peak list</b> (the strongest peaks "
+                           "only), not a full scan. Choose <b>Peak list</b> under Pattern source and upload or "
+                           "paste it there.")
+            st.markdown(ui.note(msg, "warn", "Cannot compare"), unsafe_allow_html=True)
             query = None
         except Exception:
             st.markdown(ui.note("This file could not be read as a diffraction pattern. Please use a plain-text "
