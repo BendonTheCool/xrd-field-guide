@@ -21,6 +21,16 @@ EXAMPLES = {
     "Calcite": ("example_pattern.xy", "A simulated scan of calcite, one mineral."),
     "Calcite + quartz mixture": ("example_mixture.xy", "A simulated scan of a calcite + quartz mixture."),
 }
+SOURCE_HINTS = {
+    "Upload": "<b>Upload</b>: a full scan file from an X-ray instrument (hundreds of rows). "
+              "Only have a short table of peaks? Use <b>Peak list</b>.",
+    "Paste": "<b>Paste</b>: the same two columns as a scan file, copied as text.",
+    "Peak list": "<b>Peak list</b>: a short table of the strongest peaks, e.g. from a book, data sheet or lab report.",
+    "RRUFF scan": "<b>RRUFF scan</b>: no data of your own? Try a real library scan.",
+    "Simulated": "<b>Simulated</b>: made-up example scans, including a two-mineral mixture.",
+}
+# Calcite's strongest lines (d-spacing, intensity) from a standard reference table, for the "Load an example" button
+PEAK_EXAMPLE = "d, I\n3.035, 100\n3.86, 12\n2.495, 14\n2.285, 18\n2.095, 18\n1.913, 17\n1.875, 17\n"
 LISTS = {
     "exp": dict(title="Measured references", kinds=("xy_experimental",), tag="_exp",
                 blurb="Real RRUFF powder scans. The most trustworthy list when RRUFF has measured the mineral."),
@@ -76,6 +86,7 @@ with col_in:
     st.markdown(ui.section(1, "Specimen", first=True), unsafe_allow_html=True)
     source = st.segmented_control("Pattern source", ["Upload", "Paste", "Peak list", "RRUFF scan", "Simulated"],
                                   default="RRUFF scan", key="source") or "RRUFF scan"
+    st.markdown(f'<div class="muted pick-hint">{SOURCE_HINTS[source]}</div>', unsafe_allow_html=True)
     raw = raw_peaks = None
 
     if source == "Upload":
@@ -96,7 +107,12 @@ with col_in:
                                     help="Plain text, one peak per line: position, then intensity (optional). "
                                          "Header and # comment lines are skipped.")
         txt = st.text_area("…or paste one peak per line: position, then intensity (optional)", height=170,
-                           placeholder="3.035, 100\n2.285, 18\n2.095, 27\n1.913, 17\n…")
+                           placeholder="3.035, 100\n2.285, 18\n2.095, 27\n1.913, 17\n…", key="peak_txt")
+        b1, b2 = st.columns(2)
+        b1.button("Try an example", help="Fills in calcite's strongest peaks.", on_click=lambda: st.session_state.update(peak_txt=PEAK_EXAMPLE),
+                  width="stretch")
+        b2.button("Clear", on_click=lambda: st.session_state.update(peak_txt=""), width="stretch",
+                  disabled=not txt.strip())
         st.markdown('<div class="muted">For peak tables from a lab report, a data sheet or a textbook. Positions '
                     'can be d-spacings (usual in tables) or 2θ angles. A missing intensity counts as 100. Use the '
                     '10–20 strongest peaks if you have them.</div>', unsafe_allow_html=True)
@@ -138,13 +154,21 @@ with col_in:
         x_kind = st.radio("First column", ["2θ (degrees)", "d-spacing (Å)"], horizontal=True,
                           index=1 if raw_peaks is not None else 0, key=f"xkind_{source}")
         is_d = x_kind.startswith("d")
-        wl_choice = st.selectbox("X-ray tube (wavelength)", list(xc.WAVELENGTHS) + ["Other…"], disabled=is_d,
-                                 help="Your 2θ values are converted to the Cu Kα scale the library uses, through "
-                                      "Bragg's law. A wrong wavelength shifts every peak.")
-        wl = (st.number_input("Wavelength (Å)", 0.1, 5.0, xc.CU_KA, 0.0001, format="%.4f", disabled=is_d)
-              if wl_choice == "Other…" else xc.WAVELENGTHS[wl_choice])
-        zero = st.number_input("Zero-shift correction (° 2θ)", -2.0, 2.0, 0.0, 0.01, disabled=is_d,
-                               help="Added to every 2θ value. Use it if you know your instrument's zero offset.")
+        if is_d:   # d-spacings are the same whatever the X-ray tube, so those settings don't apply
+            wl, zero = xc.CU_KA, 0.0
+            st.markdown('<div class="muted">d-spacings don\'t depend on the X-ray tube, so there is nothing else to '
+                        'set. (If your numbers are angles between about 5 and 90, choose 2θ instead.)</div>',
+                        unsafe_allow_html=True)
+        else:
+            wl_choice = st.selectbox("X-ray tube (wavelength)", list(xc.WAVELENGTHS) + ["Other…"],
+                                     help="Your 2θ values are converted to the Cu Kα scale the library uses, "
+                                          "through Bragg's law. A wrong wavelength shifts every peak. Most lab "
+                                          "instruments use Cu Kα.")
+            wl = (st.number_input("Wavelength (Å)", 0.1, 5.0, xc.CU_KA, 0.0001, format="%.4f")
+                  if wl_choice == "Other…" else xc.WAVELENGTHS[wl_choice])
+            zero = st.number_input("Zero-shift correction (° 2θ)", -2.0, 2.0, 0.0, 0.01,
+                                   help="Added to every 2θ value. Leave at 0 unless you know your instrument's "
+                                        "zero offset.")
         try:
             if raw_peaks is not None:
                 pos, inten, info = xc.parse_peak_list(raw_peaks)
@@ -185,17 +209,19 @@ with col_in:
                                 "file with two numeric columns.", "warn", "Cannot compare"), unsafe_allow_html=True)
             query = None
 
-    st.markdown(ui.sub("Search"), unsafe_allow_html=True)
-    k = st.slider("Candidates per list (k)", 3, 15, 5,
-                  help="How many minerals to list. The model is a k-nearest-neighbour search: it ranks reference "
-                       "patterns by similarity and keeps the best one per mineral.")
-    tol = st.select_slider("Allowed 2θ offset", options=[0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30], value=0.15,
-                           format_func=lambda v: f"± {v:.2f}°",
-                           help="Sample-height and zero errors shift every peak a little. The search also tries "
-                                "your pattern shifted by up to this much and keeps the best fit for each reference.")
-    use_calc = st.checkbox("Include calculated references", value=True,
-                           help="Patterns computed from crystal structures. They cover about three times as many "
-                                "minerals as the measured scans.")
+    with st.expander("Search settings (optional)"):
+        st.markdown('<div class="muted">The defaults work for most patterns.</div>', unsafe_allow_html=True)
+        k = st.slider("Candidates per list (k)", 3, 15, 5,
+                      help="How many minerals to list. The model is a k-nearest-neighbour search: it ranks "
+                           "reference patterns by similarity and keeps the best one per mineral.")
+        tol = st.select_slider("Allowed 2θ offset", options=[0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30], value=0.15,
+                               format_func=lambda v: f"± {v:.2f}°",
+                               help="Sample-height and zero errors shift every peak a little. The search also "
+                                    "tries your pattern shifted by up to this much and keeps the best fit for each "
+                                    "reference.")
+        use_calc = st.checkbox("Include calculated references", value=True,
+                               help="Patterns computed from crystal structures. They cover about three times as "
+                                    "many minerals as the measured scans.")
 shift_bins = int(round(tol / xc.STEP))
 
 with col_plot:
@@ -260,6 +286,29 @@ st.session_state["_top"] = {key: [NAMES[i] for i, _, _ in hits] for key, hits in
 
 st.markdown(ui.section(3, "Candidate minerals", aside="ranked by cosine similarity · 1.000 = same shape"),
             unsafe_allow_html=True)
+
+def summary_note():
+    """One plain sentence on what the two lists say, before the detail."""
+    tops = {key: results[key][0] for key in active if results[key]}
+    if not tops:
+        return None
+    name = {key: NAMES[h[0]] for key, h in tops.items()}
+    score = {key: h[1] for key, h in tops.items()}
+    if len(tops) == 2 and name["exp"] == name["calc"]:
+        return ui.note(f"<b>{ui.escape(name['exp'])}</b> is first in both lists (scores {score['exp']:.3f} measured, "
+                       f"{score['calc']:.3f} calculated). When both agree, that is the candidate to check first.",
+                       "ok", "Top candidate")
+    if len(tops) == 2:
+        return ui.note(f"The lists disagree: <b>{ui.escape(name['exp'])}</b> is first among measured scans "
+                       f"({score['exp']:.3f}) and <b>{ui.escape(name['calc'])}</b> among calculated patterns "
+                       f"({score['calc']:.3f}). Check both in the Compare plot below.", "note", "Top candidates")
+    key = next(iter(tops))
+    return ui.note(f"<b>{ui.escape(name[key])}</b> is first (score {score[key]:.3f}).", "note", "Top candidate")
+
+
+summary = summary_note()
+if summary:
+    st.markdown(summary, unsafe_allow_html=True)
 st.markdown('<p class="lede">Each list shows the closest reference minerals, best first. A high score means the '
             'peaks fall in the same places with similar relative heights. Read the top few as a shortlist to '
             'check, not as an answer: related minerals often score almost the same.</p>', unsafe_allow_html=True)

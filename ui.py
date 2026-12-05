@@ -50,6 +50,10 @@ CSS = f"""
          color: {INK}; margin: 1.3rem 0 .35rem 0; padding-bottom: .25rem; border-bottom: 1px solid {RULE};}}
   .lede {{font-family: {SERIF}; font-size: 1.02rem; line-height: 1.55; color: {INK}; max-width: 70ch;}}
   .muted {{color: {MUTED}; font-size: .9rem; line-height: 1.5;}}
+  .pick-hint {{margin: -.35rem 0 .6rem 0;}}
+  /* segmented controls (Pattern source): wrap onto a second row instead of hiding buttons in a sideways scroll */
+  [data-testid="stButtonGroup"] [role="radiogroup"] {{flex-wrap: wrap !important; overflow-x: visible !important;
+    row-gap: .35rem;}}
   .readout {{font-family: {MONO}; font-size: .8rem; color: {MUTED}; display: flex; flex-wrap: wrap;
              gap: .15rem 1.5rem; padding: .45rem 0; border-top: 1px solid {RULE}; border-bottom: 1px solid {RULE};}}
   .readout b {{color: {INK}; font-weight: 600;}}
